@@ -7,8 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "vitest run",
-    "build:grains": "node --no-warnings scripts/build-grains.ts"
+    "test": "vitest run"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
