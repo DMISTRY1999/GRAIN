@@ -28,3 +28,5 @@ body{transition:background-color .3s,color .3s}
 [data-theme=dark] .platform-card:hover{border-color:#4a5558}
 [data-theme=dark] .page-copy p,[data-theme=dark] .page-copy ul{color:var(--muted)}
 [data-theme=dark] .grid-paper{background-image:linear-gradient(rgba(157,176,186,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(157,176,186,.07) 1px,transparent 1px)}
+/* phone menu: a vertical list with full-width tap rows */
+@media(max-width:760px){.mobile-menu{display:flex;flex-direction:column;gap:0;padding-top:4px;padding-bottom:4px}.mobile-menu a{display:block;padding:15px 0;font-size:12px;border-bottom:1px solid var(--line)}.mobile-menu a:last-child{border-bottom:0}}
