@@ -41,7 +41,7 @@ export function useCanvasLoop(draw: (g: CanvasRenderingContext2D, size: CanvasSi
     const io = new IntersectionObserver(([e]) => {
       visible = e.isIntersecting;
       if (visible && !raf) raf = requestAnimationFrame(loop);
-    }, {threshold: 0.35});
+    }, {threshold: 0.05});
     io.observe(c);
     const ro = new ResizeObserver(() => { measure(); if (visible && !raf) raf = requestAnimationFrame(loop); });
     ro.observe(c);

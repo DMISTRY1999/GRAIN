@@ -10,7 +10,7 @@ type Props = {
   grains: {desktop: number; mobile: number};
   view: View;
   timing: Timing;
-  /** Form shown when motion is reduced. */
+  /** Form shown first when the device asks for reduced motion. */
   stillIndex: number;
   label: (current: string) => string;
   /** Show buttons to pick a form, and push grains aside under the pointer. */
@@ -34,7 +34,6 @@ export default function GrainFigure({build, grains, view, timing, stillIndex, la
     reduced.current = prefersReducedMotion();
     const N = window.innerWidth < 760 ? grains.mobile : grains.desktop;
     const c = new GrainCloud(build(N), view, timing);
-    if (reduced.current) { c.set(stillIndex, performance.now()); setCur(stillIndex); }
     cloud.current = c;
     setNames(c.forms.map(f => f.name));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -44,16 +43,17 @@ export default function GrainFigure({build, grains, view, timing, stillIndex, la
   const ref = useCanvasLoop((g, size, now, theme) => {
     const c = cloud.current;
     if (!c) return;
-    if (!started.current && !reduced.current) { started.current = true; c.go(startAt % c.forms.length, now); setCur(c.cur); }
-    const done = c.draw(g, size, now, theme.ink, {still: reduced.current, pointer: pointer.current, scale: grainScale});
+    if (!started.current) { started.current = true; c.go((reduced.current ? stillIndex : startAt) % c.forms.length, now); setCur(c.cur); }
+    // Reduced motion keeps the mechanisms but drops the camera sway and grain shimmer.
+    const done = c.draw(g, size, now, theme.ink, {still: false, calm: reduced.current, pointer: pointer.current, scale: grainScale});
     if (done) { c.go((c.cur + 1) % c.forms.length, now); setCur(c.cur); }
   });
 
-  const pick = (i: number) => { const c = cloud.current; if (!c) return; if (reduced.current) c.set(i, performance.now()); else c.go(i, performance.now()); setCur(i); };
+  const pick = (i: number) => { const c = cloud.current; if (!c) return; c.go(i, performance.now()); setCur(i); };
 
   return (
     <div className={`relative ${className}`}
-      onPointerMove={interactive ? e => { const r = e.currentTarget.getBoundingClientRect(); pointer.current = [e.clientX - r.left, e.clientY - r.top]; } : undefined}
+      onPointerMove={interactive ? e => { if (e.pointerType !== 'mouse') return; const r = e.currentTarget.getBoundingClientRect(); pointer.current = [e.clientX - r.left, e.clientY - r.top]; } : undefined}
       onPointerLeave={interactive ? () => { pointer.current = null; } : undefined}>
       <canvas ref={ref} role="img" aria-label={label(names[cur] ?? '')} className="absolute inset-0 w-full h-full" />
       {interactive && names.length > 0 && (
