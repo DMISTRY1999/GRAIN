@@ -1,7 +1,7 @@
 /** Maps catch-all page slugs to their visuals. Server component. */
 import type {ReactNode} from 'react';
 import PlatformMark from './PlatformMark';
-import type {Platform} from '@/lib/visual/stripes/figures';
+import type {Platform} from '@/lib/visual/grains/platforms';
 
 const PLATFORMS: Platform[] = ['quest', 'lumen', 'craft'];
 

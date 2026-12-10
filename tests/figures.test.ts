@@ -1,56 +1,53 @@
 import {describe, expect, it} from 'vitest';
-import {FIGURES, NETWORK_LAYERS, SLOPE} from '@/lib/visual/stripes/figures';
-import {timeline} from '@/lib/visual/stripes/engine';
-import {buildForms, mcRadii} from '@/lib/visual/field/forms';
+import {heroForms} from '@/lib/visual/grains/forms';
+import {NETWORK_LAYERS, platformForms} from '@/lib/visual/grains/platforms';
+import {MOHR, SLOPE} from '@/lib/visual/grains/geotech';
+import {Mcompression, Mextension} from '@/lib/visual/models/mohrCoulomb';
 
-describe('striped figures', () => {
-  for (const [name, spec] of Object.entries(FIGURES)) {
-    it(`${name}: every keyframe gives finite points for every stripe`, () => {
-      for (const key of spec.keys) for (let k = 0; k < spec.stripes; k++) for (const s of [0, 1]) for (let v = 0; v <= 1; v += 0.1) {
-        for (const c of key(k, s, v, 1234)) expect(Number.isFinite(c)).toBe(true);
-      }
-    });
-    it(`${name}: stays inside the drawing box`, () => {
-      for (const key of spec.keys) for (let k = 0; k < spec.stripes; k++) for (let v = 0; v <= 1; v += 0.1) {
-        for (const c of key(k, 0.5, v, 0)) expect(Math.abs(c)).toBeLessThan(3.2);
+const N = 800;
+const sets = {hero: heroForms(N), quest: platformForms('quest', N), lumen: platformForms('lumen', N), craft: platformForms('craft', N)};
+
+describe('grain forms', () => {
+  for (const [name, forms] of Object.entries(sets)) {
+    it(`${name}: every form has exactly N finite, bounded grains`, () => {
+      for (const f of forms) {
+        expect(f.pts.length).toBe(N);
+        for (const p of f.pts) for (const c of p) { expect(Number.isFinite(c)).toBe(true); expect(Math.abs(c)).toBeLessThan(3); }
       }
     });
   }
-  it('plays each keyframe in order and ends on the last', () => {
-    const spec = FIGURES.craft, seg = spec.morphMs + spec.holdMs;
-    expect(timeline(spec, 0)).toMatchObject({i: 0, f: 0});
-    expect(timeline(spec, seg + spec.morphMs)).toMatchObject({i: 1, f: 1});
-    const end = timeline(spec, 1e9);
-    expect(end).toMatchObject({i: spec.keys.length - 2, f: 1, done: true});
+  it('CRAFT runs code → monopile → suction caissons → footing → landslide → liquefaction', () => {
+    expect(sets.craft.map(f => f.name)).toEqual(['01', 'Monopile', 'Suction caissons', 'Shallow footing', 'Landslide', 'Liquefaction']);
   });
-  it('QUEST network has input, two hidden layers and output', () => {
+  it('QUEST runs question → network → brain, with input, two hidden layers and output', () => {
+    expect(sets.quest.map(f => f.name)).toEqual(['Question', 'Neural network', 'Brain']);
     expect(NETWORK_LAYERS.map(l => l.length)).toEqual([4, 5, 5, 3]);
-  });
-  it('CRAFT slip circle passes through the toe and cuts the crest', () => {
-    const {centre, radius, crestX, toe} = SLOPE;
-    expect(Math.hypot(toe[0] - centre[0], toe[1] - centre[1])).toBeCloseTo(radius, 9);
-    expect(Math.hypot(crestX - centre[0], 1 - centre[1])).toBeCloseTo(radius, 9);
-    expect(crestX).toBeLessThan(-0.45); // behind the crest edge
   });
 });
 
-describe('hero grain forms', () => {
-  const forms = buildForms(600);
-  it('every form has the same number of grains', () => {
-    for (const f of forms) expect((f.p3 ?? f.pts).length).toBe(600);
+describe('geotechnical geometry', () => {
+  it('slip circle passes through the toe and cuts the crest behind its edge', () => {
+    const {centre, radius, toe, crestX, crestY} = SLOPE;
+    expect(Math.hypot(toe[0] - centre[0], toe[1] - centre[1])).toBeCloseTo(radius, 9);
+    expect(Math.hypot(crestX - centre[0], crestY - centre[1])).toBeCloseTo(radius, 9);
+    expect(crestX).toBeLessThan(-0.35);
   });
-  it('Mohr–Coulomb section: compression radius exceeds extension radius (φ′ = 30° gives 1.4)', () => {
-    const r = mcRadii(30);
-    expect(r.compression / r.extension).toBeCloseTo(1.4, 9);
+  it('Mohr circles are ordered σ3 < σ2 < σ1 and the envelope is tangent to the largest circle', () => {
+    const {s1, s2, s3, x0, c, R, phi} = MOHR;
+    expect(s3).toBeLessThan(s2); expect(s2).toBeLessThan(s1);
+    // distance from the circle centre to the envelope line equals the radius
+    expect((c - x0) * Math.sin(phi)).toBeCloseTo(R, 9);
   });
-  it('Modified Cam-Clay grains lie on the yield surface or the CSL cone or axes', () => {
-    const mcc = forms.find(f => f.name.startsWith('Modified Cam-Clay'))!;
-    const M = 1.2;
-    let onSurface = 0;
-    for (const [P, B, C] of mcc.p3!) {
-      const p = P / Math.sqrt(3), rho = Math.hypot(B, C), q = rho / Math.sqrt(2 / 3);
-      if (Math.abs(q * q + M * M * p * (p - 1)) < 1e-9) onSurface++;
+  it('Mohr–Coulomb section: compression/extension radius ratio is 1.4 at φ′ = 30°', () => {
+    expect(Mcompression(30) / Mextension(30)).toBeCloseTo(1.4, 9);
+  });
+  it('Modified Cam-Clay grains lie on the yield surface (most of them)', () => {
+    const mcc = sets.hero.find(f => f.name.startsWith('Modified Cam-Clay'))!, M = 1.2;
+    let on = 0;
+    for (const [x, y, z] of mcc.pts) {
+      const p = (x + 0.85) / Math.sqrt(3), q = Math.hypot(y, z) / Math.sqrt(2 / 3);
+      if (Math.abs(q * q + M * M * p * (p - 1)) < 1e-6) on++;
     }
-    expect(onSurface / mcc.p3!.length).toBeGreaterThan(0.5);
+    expect(on / mcc.pts.length).toBeGreaterThan(0.5);
   });
 });
