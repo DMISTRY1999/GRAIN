@@ -3,9 +3,15 @@
  * [x, y, z, w]: y is up, the figure sits roughly inside [-1.2, 1.2]³, and w
  * (0–1) is the grain's weight, drawn as darker and slightly larger.
  */
-export type G = [number, number, number, number];
+/** x, y, z, weight, then an optional tag (which part of the figure) and parameter (e.g. position along a path). */
+export type G = [number, number, number, number, number?, number?];
 export type Rng = () => number;
-export type Form = {name: string; pts: G[]};
+/**
+ * Motion during a form's hold: writes the grain's moved position and weight into
+ * `out` [x, y, z, w]. `t` runs 0 → 1 over the hold; `ms` is the clock, for cyclic motion.
+ */
+export type Motion = (p: G, i: number, t: number, ms: number, out: number[]) => void;
+export type Form = {name: string; pts: G[]; holdMs?: number; motion?: Motion};
 
 export function rng(seed: number): Rng {
   let s = seed >>> 0;
@@ -110,9 +116,9 @@ export function finish(name: string, pts: G[], N: number, r: Rng): Form {
 }
 
 /** Builds a form from parts given as fractions of N. */
-export function compose(name: string, N: number, r: Rng, parts: [number, (n: number) => G[]][]): Form {
+export function compose(name: string, N: number, r: Rng, parts: ([number, (n: number) => G[]] | [number, (n: number) => G[], number])[]): Form {
   const pts: G[] = [];
-  for (const [frac, f] of parts) pts.push(...f(Math.round(frac * N)));
+  for (const [frac, f, tag] of parts) for (const p of f(Math.round(frac * N))) { if (tag !== undefined) p[4] = tag; pts.push(p); }
   return finish(name, pts, N, r);
 }
 
@@ -149,3 +155,11 @@ export function boxEdges(r: Rng, n: number, c: V3, h: V3, w: number, place: (p: 
   const len = E.map(([A, B]) => Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2])), tot = len.reduce((a, b) => a + b);
   return E.flatMap(([A, B], k) => curve(r, (n * len[k]) / tot, t => place(segment(A, B)(t)), w, 0.006));
 }
+
+/** Smooth step from 0 at a to 1 at b. */
+export const smooth = (a: number, b: number, t: number) => { const x = Math.min(Math.max((t - a) / (b - a), 0), 1); return x * x * (3 - 2 * x); };
+/** Rotates (x, y) about (cx, cy) by angle a. */
+export const rot2 = (x: number, y: number, cx: number, cy: number, a: number): [number, number] => {
+  const c = Math.cos(a), s = Math.sin(a), dx = x - cx, dy = y - cy;
+  return [cx + dx * c - dy * s, cy + dx * s + dy * c];
+};

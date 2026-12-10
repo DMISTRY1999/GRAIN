@@ -9,8 +9,8 @@
  */
 import {Mcompression} from '../models/mohrCoulomb';
 import {excessPorePressureRatio} from '../models/terzaghi';
-import {camClay3D, footing, mohrCoulomb3D} from './geotech';
-import {TAU, box, boxEdges, compose, curve, cylinder, disc, finish, many, path, rad, rect, segment, sphere, text, tube, type Form, type G, type Rng, rng} from './sample';
+import {camClay3D, footing, liquefaction, mohrCoulomb3D} from './geotech';
+import {TAU, arrow, boxEdges, compose, curve, cylinder, disc, finish, many, path, rad, rect, segment, smooth, sphere, text, tube, type Form, type G, type Rng, rng} from './sample';
 
 export type Platform = 'quest' | 'lumen' | 'craft';
 type V3 = [number, number, number];
@@ -24,16 +24,27 @@ function question(N: number, r: Rng): Form {
     ...Array.from({length: 40}, (_, i): V3 => { const a = rad(160 - 235 * i / 39); return [0.36 * Math.cos(a), 0.42 + 0.36 * Math.sin(a), 0]; }),
     [0, -0.05, 0], [0, -0.3, 0],
   ]);
-  return compose('Question', N, r, [[0.86, n => tube(r, n, hook, 0.085, 0.85)], [0.14, n => sphere(r, n, [0, -0.56, 0], 0.1, 0.9)]]);
+  const form = compose('Question', N, r, [[0.86, n => tube(r, n, hook, 0.085, 0.85)], [0.14, n => sphere(r, n, [0, -0.56, 0], 0.1, 0.9), 1]]);
+  form.holdMs = 3200;
+  form.motion = (p, _i, _t, ms, out) => { out[0] = p[0]; out[1] = p[1] + (p[4] === 1 ? 0.03 * Math.abs(Math.sin(ms / 380)) : 0); out[2] = p[2]; out[3] = p[3]; };
+  return form;
 }
 
 function network(N: number, r: Rng): Form {
   const nodes = NETWORK_LAYERS.flat(), edges: V3[][] = [];
   for (let l = 0; l < 3; l++) for (const A of NETWORK_LAYERS[l]) for (const B of NETWORK_LAYERS[l + 1]) edges.push([A, B]);
-  return compose('Neural network', N, r, [
-    [0.46, n => nodes.flatMap(c => sphere(r, n / nodes.length, c, 0.07, 1))],
-    [0.54, n => edges.flatMap(([A, B]) => curve(r, n / edges.length, segment(A, B), 0.5, 0.006))],
+  const form = compose('Neural network', N, r, [
+    [0.42, n => nodes.flatMap(c => sphere(r, n / nodes.length, c, 0.07, 0.85)), 1],
+    [0.58, n => edges.flatMap(([A, B]) => curve(r, n / edges.length, segment(A, B), 0.35, 0.005)), 2],
   ]);
+  form.holdMs = 5200;
+  // signals sweep from the input layer to the output layer
+  form.motion = (p, _i, _t, ms, out) => {
+    out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+    const phase = ((ms / 1500) % 1) * 2.9 - 1.35, d = (p[0] - phase) / (p[4] === 1 ? 0.18 : 0.09), pulse = Math.exp(-d * d);
+    out[3] = p[4] === 1 ? 0.6 + 0.4 * pulse : 0.3 + 0.7 * pulse;
+  };
+  return form;
 }
 
 /**
@@ -90,11 +101,18 @@ function brain(N: number, r: Rng): Form {
     ...curve(r, n * 0.035, t => page(s, 1, (t * 2 - 1) * 0.5), 1, 0.004),
     ...curve(r, n * 0.03, t => page(s, t, 0.5), 1, 0.004), ...curve(r, n * 0.03, t => page(s, t, -0.5), 1, 0.004),
   ]), ...curve(r, n * 0.03, t => [0, B, (t * 2 - 1) * 0.5], 1, 0.004)];
-  return compose('Brain', N, r, [
-    [0.54, gyri], [0.14, shell], [0.1, cerebellum],
+  const form = compose('Brain', N, r, [
+    [0.54, gyri, 1], [0.14, shell, 2], [0.1, cerebellum],
     [0.04, n => tube(r, n, stem, 0.07, 0.7)],
     [0.18, book],
   ]);
+  form.holdMs = 5500;
+  // activity: waves of brightness drift across the cortex
+  form.motion = (p, _i, _t, ms, out) => {
+    out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3];
+    if (p[4] === 2) { const a = Math.sin(p[0] * 6 + p[1] * 5 - ms / 500) * Math.sin(p[2] * 7 + ms / 700); out[3] = a > 0.75 ? 0.85 : p[3]; }
+  };
+  return form;
 }
 
 /* ================================ LUMEN ================================ */
@@ -103,25 +121,47 @@ const K23 = Math.sqrt(2 / 3), SQ3 = Math.sqrt(3);
 function withEquation(f: Form, eq: string, N: number, r: Rng, share = 0.16): Form {
   const t = text(r, N * share, eq, [0.1, EQ_Y, 0], 0.2);
   if (!t.length) return f;
-  return finish(f.name, [...f.pts.slice(0, N - t.length), ...t], N, r);
+  // make room by dropping light, untagged fill grains, so key lines and moving parts stay whole
+  let drop = t.length;
+  const kept = f.pts.filter(p => { if (drop > 0 && p[4] === undefined && p[3] < 0.5) { drop--; return false; } return true; });
+  return {...finish(f.name, [...kept.slice(0, N - t.length), ...t], N, r), holdMs: f.holdMs, motion: f.motion};
 }
 function druckerPrager(N: number, r: Rng): Form {
-  // Cone through the Mohr–Coulomb compression meridian (φ′ = 30°, c′ = 0).
-  const k = K23 * Mcompression(30), pt = (pm: number, th: number, w: number): G => [SQ3 * pm - 0.85, k * pm * Math.cos(th), k * pm * Math.sin(th), w];
-  return compose('Drucker–Prager cone', N, r, [
-    [0.45, n => many(n, () => pt(Math.sqrt(r()), r() * TAU, 0.4))],
-    [0.3, n => [0.35, 0.7, 1].flatMap(pm => many(n / 3, () => pt(pm, r() * TAU, 1)))],
-    [0.15, n => [0, 1, 2, 3, 4, 5].flatMap(j => curve(r, n / 6, t => { const g = pt(t, (j * Math.PI) / 3, 0); return [g[0], g[1], g[2]]; }, 0.9, 0.004))],
-    [0.1, n => curve(r, n, t => [t * 1.95 - 0.85, 0, 0], 0.8, 0.004)],
+  // Cone through the Mohr–Coulomb compression meridian (φ′ = 30°, c′ = 0), with a drained triaxial path to failure.
+  const Mc = Mcompression(30), k = K23 * Mc, pt = (pm: number, th: number, w: number): G => [SQ3 * pm - 0.85, k * pm * Math.cos(th), k * pm * Math.sin(th), w];
+  const p0 = 0.4, qf = (Mc * p0) / (1 - Mc / 3), at = (s: number): V3 => { const q = qf * s, pm = p0 + q / 3; return [SQ3 * pm - 0.85, K23 * q, 0]; };
+  const form = compose('Drucker–Prager cone', N, r, [
+    [0.4, n => many(n, () => pt(Math.sqrt(r()), r() * TAU, 0.3))],
+    [0.27, n => [0.35, 0.7, 1].flatMap(pm => many(n / 3, () => pt(pm, r() * TAU, 1)))],
+    [0.14, n => [0, 1, 2, 3, 4, 5].flatMap(j => curve(r, n / 6, t => { const g = pt(t, (j * Math.PI) / 3, 0); return [g[0], g[1], g[2]]; }, 0.9, 0.004))],
+    [0.09, n => curve(r, n, t => [t * 1.95 - 0.85, 0, 0], 0.8, 0.004)],
+    [0.035, n => many(n, () => [0, 0, 0, 1, 7, r()] as G)],
+    [0.05, n => many(n, () => { const s = r(); return [...at(s), 1, 8, s] as G; })],
   ]);
+  form.holdMs = 6000;
+  form.motion = (p, _i, t, _ms, out) => {
+    out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3];
+    const prog = smooth(0.1, 0.75, t);
+    if (p[4] === 7) { const c = at(prog), q = p[5] ?? 0, a = q * 97, b = q * 61; out[0] = c[0] + 0.045 * Math.cos(a) * Math.sin(b); out[1] = c[1] + 0.045 * Math.cos(b); out[2] = c[2] + 0.045 * Math.sin(a) * Math.sin(b); out[3] = 1; }
+    else if (p[4] === 8) { const s = p[5] ?? 0, c = at(Math.min(s, prog)); out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = s <= prog ? 1 : 0; }
+  };
+  return form;
 }
 function consolidation(N: number, r: Rng): Form {
-  // u/u0 over depth Z = z/Hdr ∈ [0, 2] (double drainage) and time factor Tv ∈ [0, 1], drawn as a surface.
-  const pt = (Z: number, T: number, w: number): G => { const u = excessPorePressureRatio(Z, Math.max(T, 0.002), 40); return [(T - 0.5) * 2, u * 0.9 - 0.3, (Z - 1) * 0.9, w]; };
-  return compose('Terzaghi consolidation', N, r, [
-    [0.6, n => [0.02, 0.05, 0.1, 0.2, 0.35, 0.6].flatMap(T => curve(r, n / 6, Z => { const g = pt(Z * 2, T, 0); return [g[0], g[1], g[2]]; }, 1, 0.004))],
-    [0.4, n => many(n, () => pt(r() * 2, r() ** 1.6, 0.3))],
+  // u/u0 over depth Z = z/Hdr ∈ [0, 2] (double drainage) and time factor Tv ∈ [0, 1], drawn as a surface;
+  // a highlighted isochrone moves forward in time as the pore pressure dissipates.
+  const xyz = (Z: number, T: number): V3 => { const u = excessPorePressureRatio(Z, Math.max(T, 0.002), 40); return [(T - 0.5) * 2, u * 0.9 - 0.3, (Z - 1) * 0.9]; };
+  const form = compose('Terzaghi consolidation', N, r, [
+    [0.42, n => [0.02, 0.05, 0.1, 0.2, 0.35, 0.6].flatMap(T => curve(r, n / 6, Z => xyz(Z * 2, T), 0.55, 0.004))],
+    [0.38, n => many(n, () => [...xyz(r() * 2, r() ** 1.6), 0.25] as G)],
+    [0.2, n => many(n, () => { const Z = r() * 2; return [...xyz(Z, 0.01), 1, 9, Z] as G; })],
   ]);
+  form.holdMs = 6500;
+  form.motion = (p, _i, t, _ms, out) => {
+    out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3];
+    if (p[4] === 9) { const c = xyz(p[5] ?? 0, 0.01 + 0.85 * smooth(0.05, 0.95, t) ** 1.6); out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; }
+  };
+  return form;
 }
 function lumen(N: number, r: Rng): Form[] {
   return [
@@ -148,85 +188,100 @@ const soil = (r: Rng, n: number, holes: [number, number, number][], depth = 1.4,
   ...rect(r, n * 0.38, [-half, -depth, -half], [2 * half, 0, 0], [0, depth, 0], 0.15),
 ];
 
+const ROTOR = 1, SEA = 2, STRUCT = 3, SUCTION = 4, DEBRIS = 5;
+const copy = (p: G, out: number[]) => { out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3]; };
+
+/** Monopile driven deep into the seabed, carrying a turbine whose rotor turns. */
 function monopile(N: number, r: Rng): Form {
-  const R = 0.11, hub: V3 = [-0.06, 2.0, 0];
-  const blade = (a: number) => segment(hub, [hub[0], hub[1] + 0.95 * Math.sin(a), 0.95 * Math.cos(a)]);
-  return compose('Monopile', N, r, [
-    [0.24, n => soil(r, n, [[0, 0, R + 0.02]], 1.3, 0.9)],
-    [0.3, n => cylinder(r, n, [0, 0, 0], R, R, -1.2, 0.35, 1)],
+  const R = 0.11, hub: V3 = [-0.07, 2.0, 0], L = 0.95;
+  const blade = (a: number) => (n: number) => many(n, () => {
+    const v = r(), wdt = 0.06 * (1 - v) + 0.012, o = (r() - 0.5) * wdt;
+    // blade in the y–z plane at angle a, chord across it; parameter = angle for the rotation
+    return [hub[0], hub[1] + (0.05 + L * v) * Math.sin(a) - o * Math.cos(a), (0.05 + L * v) * Math.cos(a) + o * Math.sin(a), 0.8, ROTOR] as G;
+  });
+  const form = compose('Monopile', N, r, [
+    [0.22, n => soil(r, n, [[0, 0, R + 0.02]], 1.3, 0.9)],
+    [0.26, n => cylinder(r, n, [0, 0, 0], R, R, -1.2, 0.35, 1)],
     [0.03, n => curve(r, n, t => [R * Math.cos(t * TAU), -1.2, R * Math.sin(t * TAU)], 1)],
     [0.05, n => [...cylinder(r, n * 0.6, [0, 0, 0], R * 1.3, R * 1.3, 0.35, 0.45, 1), ...disc(r, n * 0.4, [0, 0.45, 0], R, R * 2.2, 0.8)]],
-    [0.06, n => many(n, () => { const x = -0.9 + 1.8 * r(), z = -0.9 + 1.8 * r(); return [x, 0.3 + 0.02 * Math.sin(x * 9 + z * 4), z, 0.14] as G; })],
-    [0.16, n => cylinder(r, n, [0, 0, 0], 0.085, 0.055, 0.45, 2.0, 0.45)],
-    [0.04, n => box(r, n, [0.08, 2.02, 0], [0.16, 0.06, 0.06], 0.5)],
-    [0.12, n => [-90, 30, 150].flatMap(d => curve(r, n / 3, blade(rad(d)), 0.45, 0.012))],
+    [0.08, n => many(n, () => [-0.9 + 1.8 * r(), 0.3, -0.9 + 1.8 * r(), 0.16, SEA] as G)],
+    [0.13, n => cylinder(r, n, [0, 0, 0], 0.085, 0.055, 0.45, 2.0, 0.5)],
+    [0.05, n => boxEdges(r, n, [0.1, 2.02, 0], [0.17, 0.06, 0.06], 0.8)],
+    [0.18, n => [-90, 30, 150].flatMap(d => blade(rad(d))(n / 3))],
   ]);
+  form.holdMs = 6000;
+  form.motion = (p, _i, _t, ms, out) => {
+    copy(p, out);
+    if (p[4] === ROTOR) {
+      const a = ms / 650, dy = p[1] - hub[1], dz = p[2];
+      out[1] = hub[1] + dy * Math.cos(a) - dz * Math.sin(a); out[2] = dy * Math.sin(a) + dz * Math.cos(a);
+    } else if (p[4] === SEA) out[1] = 0.3 + 0.025 * Math.sin(p[0] * 7 + p[2] * 3 - ms / 420);
+  };
+  return form;
 }
 
+/** Tripod on three suction caissons: pumping water out of each caisson draws it down into the seabed. */
 function tripod(N: number, r: Rng): Form {
-  const Rc = 0.26, rad0 = 0.72, top = 0.06, tip = -0.5;
+  const Rc = 0.26, rad0 = 0.72, top = 0.06, tip = -0.5, lift = 0.5;
   const legs = [90, 210, 330].map(d => [rad0 * Math.cos(rad(d)), rad0 * Math.sin(rad(d))] as [number, number]);
-  return compose('Suction caissons', N, r, [
-    [0.22, n => soil(r, n, legs.map(([x, z]) => [x, z, Rc + 0.02]), 1.1)],
-    [0.33, n => legs.flatMap(([x, z]) => cylinder(r, n / 3, [x, 0, z], Rc, Rc, tip, top, 1))],
-    [0.08, n => legs.flatMap(([x, z]) => disc(r, n / 3, [x, top, z], 0, Rc, 0.85))],
-    [0.04, n => legs.flatMap(([x, z]) => curve(r, n / 3, t => [x + Rc * Math.cos(t * TAU), tip, z + Rc * Math.sin(t * TAU)], 1))],
-    [0.13, n => legs.flatMap(([x, z]) => tube(r, n / 3, segment([x * 0.18, 0.42, z * 0.18], [x, top + 0.04, z]), 0.05, 0.75))],
-    [0.16, n => cylinder(r, n, [0, 0, 0], 0.13, 0.11, 0.25, 1.45, 0.6)],
-    [0.04, n => disc(r, n, [0, 1.45, 0], 0, 0.26, 0.7)],
+  const form = compose('Suction caissons', N, r, [
+    [0.2, n => soil(r, n, legs.map(([x, z]) => [x, z, Rc + 0.02]), 1.1)],
+    [0.3, n => legs.flatMap(([x, z]) => cylinder(r, n / 3, [x, 0, z], Rc, Rc, tip, top, 1)), STRUCT],
+    [0.08, n => legs.flatMap(([x, z]) => disc(r, n / 3, [x, top, z], 0, Rc, 0.85)), STRUCT],
+    [0.04, n => legs.flatMap(([x, z]) => curve(r, n / 3, t => [x + Rc * Math.cos(t * TAU), tip, z + Rc * Math.sin(t * TAU)], 1)), STRUCT],
+    [0.12, n => legs.flatMap(([x, z]) => tube(r, n / 3, segment([x * 0.18, 0.42, z * 0.18], [x, top + 0.04, z]), 0.05, 0.75)), STRUCT],
+    [0.14, n => cylinder(r, n, [0, 0, 0], 0.13, 0.11, 0.25, 1.45, 0.6), STRUCT],
+    [0.04, n => disc(r, n, [0, 1.45, 0], 0, 0.26, 0.7), STRUCT],
+    // water pumped out of each caisson
+    [0.08, n => legs.flatMap(([x, z]) => arrow(r, n / 3, [x, top + 0.05, z], [x, top + 0.4, z], 1)), SUCTION],
   ]);
+  form.holdMs = 6500;
+  form.motion = (p, _i, t, ms, out) => {
+    copy(p, out);
+    const down = smooth(0.12, 0.85, t);
+    if (p[4] === STRUCT || p[4] === SUCTION) out[1] += lift * (1 - down);
+    if (p[4] === SUCTION) { out[3] = p[3] * (1 - smooth(0.82, 0.92, t)) * smooth(0.02, 0.12, t); out[1] += 0.04 * ((ms / 300) % 1); }
+  };
+  return form;
 }
 
-/** A hillside with a long landslide scar running down the fall line, ending in a debris lobe. */
+/** A hillside fails: the mass leaves a scar on the upper slope and runs out into a debris lobe. */
 function landslide(N: number, r: Rng): Form {
   const H = (x: number, z: number) => 0.9 * (1 / (1 + Math.exp(5 * x))) - 0.35 + 0.05 * Math.sin(3 * z + 2 * x);
   const W = (x: number) => 0.16 + 0.12 * (x + 1) + (x > 0.55 ? 0.3 * (x - 0.55) : 0); // scar half-width grows downslope
   const scarDepth = (x: number, z: number) => { const w = W(x), q = 1 - (z / w) ** 2; if (q <= 0) return 0; return (x < 0.5 ? 0.09 : -0.07 * Math.min((x - 0.5) / 0.3, 1)) * Math.sqrt(q); };
   const y = (x: number, z: number) => H(x, z) - scarDepth(x, z);
-  return compose('Landslide', N, r, [
+  const deb = (p: G): G => { p[4] = DEBRIS; p[5] = p[0]; return p; };
+  const form = compose('Landslide', N, r, [
     [0.36, n => many(n, () => { const x = -1.1 + 2.2 * r(), z = -1 + 2 * r(); return Math.abs(z) < W(x) ? null : [x, y(x, z), z, 0.3] as G; })],
-    [0.34, n => many(n, () => { const x = -0.95 + 1.95 * r(), z = (r() * 2 - 1) * W(x); return [x, y(x, z), z, 0.8] as G; })],
-    [0.14, n => [-0.6, -0.3, 0, 0.3, 0.6].flatMap(f => curve(r, n / 5, t => { const x = -0.92 + 1.85 * t, z = f * W(x) * 0.9; return [x, y(x, z) + 0.004, z]; }, 1, 0.006))],
+    [0.34, n => many(n, () => { const x = -0.95 + 1.95 * r(), z = (r() * 2 - 1) * W(x); return deb([x, y(x, z), z, 0.75]); })],
+    [0.14, n => [-0.6, -0.3, 0, 0.3, 0.6].flatMap(f => curve(r, n / 5, t => { const x = -0.92 + 1.85 * t, z = f * W(x) * 0.9; return [x, y(x, z) + 0.004, z]; }, 1, 0.006)).map(deb)],
     [0.08, n => curve(r, n, t => { const a = Math.PI * (t - 0.5), x = -0.95 - 0.06 * Math.cos(a), z = W(-0.95) * Math.sin(a) * 1.05; return [x, H(x, z) + 0.01, z]; }, 1, 0.006)],
     [0.08, n => [-1, 1].flatMap(s => curve(r, n / 2, t => { const x = -0.95 + 1.9 * t, z = s * W(x); return [x, H(x, z), z]; }, 0.9, 0.006))],
   ]);
-}
-
-/** A car sunk nose-first into liquefied sand, with sand ejecta, a sand boil and a section through the liquefied layer. */
-function carInSand(N: number, r: Rng): Form {
-  const tilt = rad(-30), sink = -0.18, Zb = -0.8;
-  const place = (p: V3): V3 => { const c = Math.cos(tilt), s = Math.sin(tilt); return [p[0] * c - p[1] * s, p[0] * s + p[1] * c + sink, p[2]]; };
-  const fade = (pts: G[]) => pts.map(p => p[1] < 0 ? [p[0], p[1], p[2], p[3] * 0.3] as G : p);
-  const placed = (pts: G[]) => fade(pts.map(p => { const q = place([p[0], p[1], p[2]]); return [q[0], q[1], q[2], p[3]] as G; }));
-  const wheel = (x: number, z: number, n: number) => fade(curve(r, n, t => place([x + 0.13 * Math.cos(t * TAU), 0.02 + 0.13 * Math.sin(t * TAU), z]), 1, 0.005));
-  // cabin: a frustum (narrower roof), edges only
-  const cabin = (n: number) => { const lo = 0.3, hi = 0.56, b: V3[] = [[-0.38, lo, -0.27], [0.3, lo, -0.27], [0.3, lo, 0.27], [-0.38, lo, 0.27]], t: V3[] = [[-0.22, hi, -0.22], [0.12, hi, -0.22], [0.12, hi, 0.22], [-0.22, hi, 0.22]];
-    const E: [V3, V3][] = [0, 1, 2, 3].flatMap(i => [[b[i], b[(i + 1) % 4]], [t[i], t[(i + 1) % 4]], [b[i], t[i]]] as [V3, V3][]);
-    return fade(E.flatMap(([A, B]) => curve(r, n / E.length, u => place(segment(A, B)(u)), 0.95, 0.005))); };
-  return compose('Liquefaction', N, r, [
-    [0.2, n => fade(boxEdges(r, n, [-0.04, 0.17, 0], [0.62, 0.14, 0.28], 0.95, place))],
-    [0.12, n => placed(box(r, n, [-0.04, 0.17, 0], [0.62, 0.14, 0.28], 0.4))],
-    [0.12, cabin],
-    [0.08, n => [[-0.38, 0.29], [0.38, 0.29], [-0.38, -0.29], [0.38, -0.29]].flatMap(([x, z]) => wheel(x, z, n / 4))],
-    [0.2, n => many(n, () => { const x = -1.2 + 2.4 * r(), z = -0.8 + 1.6 * r(); if (Math.abs(z) < 0.32 && x > -0.62 && x < 0.5) return null; const d = Math.hypot((x + 0.05) / 1.2, z / 0.75); return [x, 0.06 * Math.exp(-(((d - 0.55) / 0.12) ** 2)), z, 0.38] as G; })],
-    [0.05, n => many(n, () => { const a = r() * TAU, d = 0.13 * Math.sqrt(r()); return [0.85 + d * Math.cos(a), 0.05 * (1 - d / 0.13), 0.45 + d * Math.sin(a), 0.85] as G; })],
-    [0.06, n => rect(r, n, [-1.2, -0.3, Zb], [2.4, 0, 0], [0, 0.3, 0], 0.3)],
-    [0.1, n => rect(r, n, [-1.2, -0.85, Zb], [2.4, 0, 0], [0, 0.5, 0], 0.18).map(p => [p[0] + (r() - 0.5) * 0.03, p[1] + (r() - 0.5) * 0.03, p[2], p[3]] as G)],
-    [0.04, n => curve(r, n, t => { const x = -1.2 + 2.4 * (Math.floor(t * 30) % 2 ? t : Math.min(t + 1 / 30, 1)); return [x, -0.32, Zb]; }, 0.9)],
-    [0.03, n => curve(r, n, t => [-1.2 + 2.4 * t, -1.0 + 0.035 * Math.sin(t * TAU * 7), Zb], 0.9)],
-  ]);
+  form.holdMs = 7000;
+  form.motion = (p, i, t, _ms, out) => {
+    copy(p, out);
+    if (p[4] !== DEBRIS) return;
+    // before failure the mass sits intact on the upper slope; then it runs out downslope
+    const run = smooth(0.15, 0.85, t), xf = p[5] ?? p[0], xi = -0.95 + (xf + 0.95) * 0.42;
+    const lag = Math.min(1, run * (1.15 - 0.3 * ((i * 0.618) % 1)));
+    const x = xi + (xf - xi) * lag, z = p[2] * (0.75 + 0.25 * lag) * (W(x) / W(xf));
+    out[0] = x; out[2] = z; out[1] = H(x, z) - scarDepth(x, z) * lag + 0.004;
+  };
+  return form;
 }
 
 export function platformForms(platform: Platform, N: number, seed = 5): Form[] {
   const r = rng(seed);
   if (platform === 'quest') return [question(N, r), network(N, r), brain(N, r)];
   if (platform === 'lumen') return lumen(N, r);
-  return [code(N, r), monopile(N, r), tripod(N, r), footing('Shallow footing', N, r), landslide(N, r), carInSand(N, r)];
+  return [code(N, r), monopile(N, r), tripod(N, r), footing('Shallow footing', N, r), landslide(N, r), liquefaction('Liquefaction', N, r, 'car')];
 }
 
 export const PLATFORM_LABELS: Record<Platform, string> = {
   quest: 'Grains form a question mark, then a neural network of input, hidden and output layers, then a brain above an open book.',
   lumen: 'Grains form constitutive model surfaces and a consolidation solution, each with its equation: Mohr–Coulomb, Drucker–Prager, Modified Cam-Clay and Terzaghi consolidation.',
-  craft: 'Grains form binary digits, then rebuild one after another as a monopile wind turbine, a tripod on suction caissons, a shallow footing with pressure bulbs, a landslide, and a car sunk in liquefied sand.',
+  craft: 'Grains form binary digits, then rebuild one after another as a monopile wind turbine with turning blades, a tripod drawn into the seabed by suction caissons, a shallow footing settling under load as pressure bulbs spread, a landslide running out downslope, and a car that sinks when shaking raises the pore pressure in the sand beneath it.',
 };
 
