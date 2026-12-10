@@ -1,4 +1,4 @@
-/** Draws and animates a cloud of grains that moves between 3D forms. */
+/** Draws and animates a cloud of grains that moves between 3D forms, and runs each form's own motion. */
 import type {Form} from './sample';
 import {rng} from './sample';
 
@@ -25,6 +25,7 @@ export class GrainCloud {
   private fits: Fit[] = [];
   private fitFrom: Fit | null = null;
   private fitFor = '';
+  private out = [0, 0, 0, 0];
 
   constructor(readonly forms: Form[], readonly view: View, readonly timing: Timing, seed = 3) {
     this.N = forms[0].pts.length;
@@ -32,24 +33,24 @@ export class GrainCloud {
     this.pos = new Float32Array(this.N * 4);
     this.look = new Float32Array(this.N * 4);
     const r = rng(seed);
-    forms[0].pts.forEach((p, i) => { this.pos.set(p, i * 4); this.from.set(p, i * 4); });
-    for (let i = 0; i < this.N; i++) this.look.set([0.55 + r() * 0.8, 0.35 + r() * 0.5, r() * Math.PI, r() * 6.28], i * 4);
+    forms[0].pts.forEach((p, i) => { this.pos.set((p.slice(0, 4) as number[]), i * 4); this.from.set((p.slice(0, 4) as number[]), i * 4); });
+    for (let i = 0; i < this.N; i++) this.look.set([0.55 + r() * 0.7, 0.4 + r() * 0.45, r() * Math.PI, r() * 6.28], i * 4);
   }
 
-  /** Start moving to form i from wherever the grains are now. */
   go(i: number, now: number) {
     this.from.set(this.pos);
     this.fitFrom = this.currentFit(now);
     this.cur = i; this.t0 = now;
   }
 
-  /** Show form i at once (no motion). */
+  /** Show form i at once, at the end of its motion (used when motion is reduced). */
   set(i: number, now: number) {
-    this.forms[i].pts.forEach((p, j) => this.pos.set(p, j * 4));
+    const f = this.forms[i];
+    f.pts.forEach((p, j) => { if (f.motion) { f.motion(p, j, 1, 0, this.out); this.pos.set(this.out, j * 4); } else this.pos.set((p.slice(0, 4) as number[]), j * 4); });
     this.from.set(this.pos); this.cur = i; this.t0 = now - 1e7; this.fitFrom = null;
   }
 
-  get cycleMs() { return this.timing.moveMs + this.timing.staggerMs + this.timing.holdMs; }
+  holdOf(i: number) { return this.forms[i].holdMs ?? this.timing.holdMs; }
 
   private progress(now: number) { const {moveMs, staggerMs} = this.timing; return Math.min(Math.max((now - this.t0) / (moveMs + staggerMs), 0), 1); }
 
@@ -65,12 +66,18 @@ export class GrainCloud {
     const key = `${w}x${h}x${pad}`;
     if (key === this.fitFor) return;
     this.fitFor = key;
-    const {yaw, pitch, sway} = this.view;
+    const {yaw, pitch, sway} = this.view, o = this.out;
     this.fits = this.forms.map(f => {
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const yw of [yaw - sway, yaw, yaw + sway]) {
-        const cam = camera(yw, pitch);
-        for (let i = 0; i < f.pts.length; i += 3) { const p = f.pts[i], [X, Y] = cam(p[0], p[1], p[2]); if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+      for (let q = 0; q <= 6; q++) {
+        const cam = camera(yaw - sway + (sway * q) / 3, pitch);
+        for (const t of f.motion ? [0, 0.5, 1] : [0]) for (let i = 0; i < f.pts.length; i += 3) {
+          const p = f.pts[i];
+          if (f.motion) f.motion(p, i, t, 0, o); else { o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; o[3] = p[3]; }
+          if (o[3] < 0.05) continue;
+          const [X, Y] = cam(o[0], o[1], o[2]);
+          if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
+        }
       }
       return {k: Math.min((w - 2 * pad) / (x1 - x0), (h - 2 * pad) / (y1 - y0)), mx: (x0 + x1) / 2, my: (y0 + y1) / 2};
     });
@@ -82,24 +89,30 @@ export class GrainCloud {
     this.fit(w, h, (opts.pad ?? 12) * d);
     const fit = this.currentFit(now), sc = fit.k, cx = w / 2 - fit.mx * sc, cy = h / 2 - fit.my * sc;
     const yaw = this.view.yaw + (still ? 0 : this.view.sway * Math.sin((now / this.view.periodMs) * Math.PI * 2));
-    const cam = camera(yaw, this.view.pitch), T = this.forms[this.cur].pts, el = now - this.t0, N = this.N, P = this.pos, F = this.from, L = this.look;
+    const form = this.forms[this.cur], T = form.pts, motion = form.motion, hold = this.holdOf(this.cur);
+    const cam = camera(yaw, this.view.pitch), el = now - this.t0, N = this.N, P = this.pos, F = this.from, L = this.look, o = this.out;
+    const th = still ? 1 : Math.min(Math.max((el - moveMs - staggerMs) / hold, 0), 1);
     g.clearRect(0, 0, w, h);
     g.fillStyle = ink;
     const ptr = opts.pointer, rr = (60 * d) ** 2, gs = opts.scale ?? 1;
     for (let i = 0; i < N; i++) {
-      const t = T[i], o = i * 4, delay = (i / N) * staggerMs;
+      const t = T[i], j = i * 4, delay = (i / N) * staggerMs;
+      if (motion) motion(t, i, th, still ? 0 : now, o); else { o[0] = t[0]; o[1] = t[1]; o[2] = t[2]; o[3] = t[3]; }
       const k = still ? 1 : ease(Math.min(Math.max((el - delay) / moveMs, 0), 1));
-      for (let c = 0; c < 4; c++) P[o + c] = F[o + c] + (t[c] - F[o + c]) * k;
-      const [X, Y, Z] = cam(P[o], P[o + 1], P[o + 2]);
+      for (let c = 0; c < 4; c++) P[j + c] = F[j + c] + (o[c] - F[j + c]) * k;
+      const wgt = P[j + 3];
+      if (wgt < 0.02) continue;
+      const [X, Y, Z] = cam(P[j], P[j + 1], P[j + 2]);
       let x = cx + X * sc, y = cy + Y * sc;
-      if (!still) { x += Math.sin(now / 1400 + L[o + 3]) * 0.9 * d; y += Math.cos(now / 1700 + L[o + 3]) * 0.9 * d; }
+      if (!still) { x += Math.sin(now / 1400 + L[j + 3]) * 0.7 * d; y += Math.cos(now / 1700 + L[j + 3]) * 0.7 * d; }
       if (ptr) { const dx = x - ptr[0] * d, dy = y - ptr[1] * d, q = dx * dx + dy * dy; if (q < rr) { const f = ((1 - q / rr) * 14 * d) / Math.sqrt(q + 1); x += dx * f; y += dy * f; } }
-      const wgt = P[o + 3], depth = Math.min(Math.max((Z + 1.5) / 3, 0), 1);
-      g.globalAlpha = (0.28 + 0.72 * wgt) * (1 - 0.45 * depth);
-      const s = L[o] * d * (1 + 0.45 * wgt) * gs;
-      g.beginPath(); g.ellipse(x, y, s, s * L[o + 1], L[o + 2] + yaw, 0, 6.283); g.fill();
+      const depth = Math.min(Math.max((Z + 1.5) / 3, 0), 1);
+      // key lines (high weight) are dark and slightly larger; fills stay light so the lines read clearly
+      g.globalAlpha = (wgt > 0.85 ? 0.95 : 0.1 + 0.75 * wgt) * (1 - 0.4 * depth);
+      const s = L[j] * d * (0.85 + 0.6 * wgt) * gs;
+      g.beginPath(); g.ellipse(x, y, s, s * L[j + 1], L[j + 2] + yaw, 0, 6.283); g.fill();
     }
     g.globalAlpha = 1;
-    return !still && el > moveMs + staggerMs + this.timing.holdMs;
+    return !still && el > moveMs + staggerMs + hold;
   }
 }

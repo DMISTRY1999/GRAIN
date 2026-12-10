@@ -19,6 +19,7 @@ export default function PlatformMark({platform, size = 'card'}: {platform: Platf
       view={VIEWS[platform]}
       timing={{moveMs: 1300, holdMs: 2800, staggerMs: 350}}
       stillIndex={platform === 'craft' ? 1 : 2}
+      interactive={!card}
       label={name => `${platform.toUpperCase()}: ${PLATFORM_LABELS[platform]} Now showing: ${name}.`}
       className={card ? 'h-[230px] md:h-[250px] -mx-2' : 'aspect-[25/18] w-full'}
     />
