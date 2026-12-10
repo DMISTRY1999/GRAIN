@@ -84,11 +84,11 @@ export class GrainCloud {
   }
 
   /** Advance and draw one frame. Returns true when the current form has finished its hold. */
-  draw(g: CanvasRenderingContext2D, size: {w: number; h: number; d: number}, now: number, ink: string, opts: {still: boolean; pointer?: [number, number] | null; pad?: number; scale?: number}) {
-    const {w, h, d} = size, {moveMs, staggerMs} = this.timing, still = opts.still;
+  draw(g: CanvasRenderingContext2D, size: {w: number; h: number; d: number}, now: number, ink: string, opts: {still: boolean; calm?: boolean; pointer?: [number, number] | null; pad?: number; scale?: number}) {
+    const {w, h, d} = size, {moveMs, staggerMs} = this.timing, still = opts.still, calm = still || !!opts.calm;
     this.fit(w, h, (opts.pad ?? 12) * d);
     const fit = this.currentFit(now), sc = fit.k, cx = w / 2 - fit.mx * sc, cy = h / 2 - fit.my * sc;
-    const yaw = this.view.yaw + (still ? 0 : this.view.sway * Math.sin((now / this.view.periodMs) * Math.PI * 2));
+    const yaw = this.view.yaw + (calm ? 0 : this.view.sway * Math.sin((now / this.view.periodMs) * Math.PI * 2));
     const form = this.forms[this.cur], T = form.pts, motion = form.motion, hold = this.holdOf(this.cur);
     const cam = camera(yaw, this.view.pitch), el = now - this.t0, N = this.N, P = this.pos, F = this.from, L = this.look, o = this.out;
     const th = still ? 1 : Math.min(Math.max((el - moveMs - staggerMs) / hold, 0), 1);
@@ -104,7 +104,7 @@ export class GrainCloud {
       if (wgt < 0.02) continue;
       const [X, Y, Z] = cam(P[j], P[j + 1], P[j + 2]);
       let x = cx + X * sc, y = cy + Y * sc;
-      if (!still) { x += Math.sin(now / 1400 + L[j + 3]) * 0.7 * d; y += Math.cos(now / 1700 + L[j + 3]) * 0.7 * d; }
+      if (!calm) { x += Math.sin(now / 1400 + L[j + 3]) * 0.7 * d; y += Math.cos(now / 1700 + L[j + 3]) * 0.7 * d; }
       if (ptr) { const dx = x - ptr[0] * d, dy = y - ptr[1] * d, q = dx * dx + dy * dy; if (q < rr) { const f = ((1 - q / rr) * 14 * d) / Math.sqrt(q + 1); x += dx * f; y += dy * f; } }
       const depth = Math.min(Math.max((Z + 1.5) / 3, 0), 1);
       // key lines (high weight) are dark and slightly larger; fills stay light so the lines read clearly
