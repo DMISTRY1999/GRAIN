@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import {usePathname} from 'next/navigation';
-import {ArrowUpRight, Menu, X, ChevronRight} from 'lucide-react';
+import {ArrowUpRight, Menu, X} from 'lucide-react';
 import {useState} from 'react';
 import ThemeToggle from './ThemeToggle';
 const links=[['About','/about'],['Research','/research'],['Publications','/publications'],['QUEST','/quest'],['LUMEN','/lumen'],['CRAFT','/craft']];
